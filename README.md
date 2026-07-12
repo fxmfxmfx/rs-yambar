@@ -1,6 +1,7 @@
 # rs-yambar
 
-<img width="501" height="91" alt="image" src="https://github.com/user-attachments/assets/96c6b486-f3d5-485f-b2b7-2eb213f01be6" />
+<img width="1915" height="38" alt="image" src="https://github.com/user-attachments/assets/2479a492-a8c5-4ff6-a195-9127a2089b4f" />
+<img width="616" height="84" alt="image" src="https://github.com/user-attachments/assets/0d79a77e-9125-4003-970b-a2e27a3392a1" />
 
 `rs-yambar` is a lightweight configurable Wayland status bar written in Rust.
 It takes inspiration from yambar, but uses a stricter TOML config and a smaller
