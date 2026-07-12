@@ -1,0 +1,38 @@
+[bar]
+height = 20
+position = "top"
+layer = "overlay"
+background = "#060606f2"
+foreground = "#d0d0d0ff"
+font = ["sans-serif:size=12", "Symbols Nerd Font:size=12"]
+spacing = 6
+margin = 8
+
+[[left]]
+type = "script"
+name = "hello"
+command = ["sh", "-c", "printf '{\"text\":\"hello\"}\\n'"]
+mode = "poll"
+interval_ms = 5000
+format = "{text}"
+
+[[right]]
+type = "cpu"
+interval_ms = 1000
+format = "CPU {usage:.0}%"
+
+[[right]]
+type = "memory"
+interval_ms = 2000
+format = "MEM {used_percent:.0}%"
+
+[[right]]
+type = "network"
+interface = "auto"
+interval_ms = 1000
+format = "{name} {rx_rate}/s {tx_rate}/s"
+
+[[center]]
+type = "clock"
+format = "{time}"
+time_format = "%H:%M"

@@ -1,0 +1,42 @@
+[bar]
+height = 20
+position = "top"
+layer = "top"
+background = "#060606f2"
+foreground = "#d0d0d0ff"
+font = ["DejaVu Sans:size=12", "monospace:size=12"]
+spacing = 1
+margin = 8
+
+[[left]]
+type = "mango-workspaces"
+output = "DP-1"
+tag_count = 9
+labels = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"]
+interval_ms = 100
+active_foreground = "#ffffffff"
+occupied_foreground = "#555555ff"
+on_click = "/home/trqwenyy/.config/yambar/scripts/view-tag.sh {index} {output}"
+
+[[center]]
+type = "clock"
+time_format = "%H:%M"
+format = "{time}"
+
+[[right]]
+type = "script"
+name = "kblayout"
+command = ["sh", "/home/trqwenyy/.config/yambar/scripts/kblayout.sh"]
+mode = "poll"
+protocol = "yambar"
+interval_ms = 1000
+format = "{layout}"
+style = { foreground = "#888888ff" }
+
+[[right]]
+type = "pulse"
+interval_ms = 1000
+format = "{text}"
+muted_text = "mute"
+on_click = "pavucontrol"
+foreground = "#888888ff"
