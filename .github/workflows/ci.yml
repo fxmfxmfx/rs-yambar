@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libcairo2-dev libpango1.0-dev libwayland-dev libxkbcommon-dev fonts-dejavu-core
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: Build
+        run: cargo +stable build --locked
+      - name: Test
+        run: cargo +stable test --locked
+      - name: Validate example configs
+        run: |
+          for config in examples/*.toml; do
+            ./target/debug/rs-yambar --validate -c "$config"
+          done

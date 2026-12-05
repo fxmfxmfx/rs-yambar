@@ -7,15 +7,24 @@ pub struct ItemLayout {
     pub y: i32,
     pub width: i32,
     pub text_width: i32,
+    pub text_offset: i32,
     pub scale_x: f32,
     pub height: i32,
     pub text: String,
     pub foreground: Option<Color>,
     pub background: Option<Color>,
+    pub rounded_background: Option<RoundedBackground>,
     pub underline: Option<Color>,
     pub alpha: f32,
     pub underline_size: i32,
     pub underline_inset: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoundedBackground {
+    pub x: i32,
+    pub width: i32,
+    pub radius: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -96,15 +105,19 @@ fn module_width(module: &RenderModule, text_width: &mut impl FnMut(&str) -> i32)
     if module.alpha <= 0.0 {
         return None;
     }
-    let width = module
-        .segments
-        .iter()
-        .filter_map(|segment| {
-            let text = truncate_text(segment.template.render(&module.tags), segment.max_chars);
-            (!text.is_empty()).then_some((text, segment.scale_x))
-        })
-        .map(|(text, scale_x)| scaled_width(text_width(&text), scale_x))
-        .sum::<i32>();
+    let mut width = 0;
+    let mut visible = false;
+    for segment in &module.segments {
+        let text = truncate_text(segment.template.render(&module.tags), segment.max_chars);
+        if !text.is_empty() {
+            visible = true;
+            let content_width = scaled_width(text_width(&text), segment.scale_x);
+            width += segment.width.unwrap_or(content_width).max(content_width);
+        }
+    }
+    if visible {
+        width += module.padding.unwrap_or(0).max(0) * 2;
+    }
     (width > 0).then_some(width)
 }
 
@@ -134,30 +147,57 @@ fn push_module_items(
         return 0;
     }
     let start_x = x;
+    let first_item = items.len();
+    let padding = module.padding.unwrap_or(0).max(0);
     for segment in &module.segments {
         let text = truncate_text(segment.template.render(&module.tags), segment.max_chars);
         if text.is_empty() {
             continue;
         }
         let content_width = scaled_width(text_width(&text), segment.scale_x);
-        let item_width = segment.width.unwrap_or(content_width).max(content_width);
+        let cell_width = segment.width.unwrap_or(content_width).max(content_width);
+        let leading_padding = if items.len() == first_item {
+            padding
+        } else {
+            0
+        };
+        let item_width = cell_width + leading_padding;
         items.push(ItemLayout {
             module_id: module.id,
             x,
             y: 0,
             width: item_width,
             text_width: content_width,
+            text_offset: leading_padding + (cell_width - content_width) / 2,
             scale_x: segment_scale_x(segment.scale_x),
             height,
             text,
             foreground: segment.foreground,
-            background: segment.background,
-            underline: segment.underline,
+            background: segment.background.or(module.background),
+            rounded_background: None,
+            underline: segment.underline.or(module.underline),
             alpha: module.alpha,
             underline_size: segment.underline_size.unwrap_or(2),
             underline_inset: segment.underline_inset.unwrap_or(0),
         });
         x += item_width;
+    }
+    if items.len() > first_item {
+        items.last_mut().expect("visible module").width += padding;
+        x += padding;
+        if let Some(radius) = module.radius.filter(|radius| *radius > 0.0) {
+            let bounds = RoundedBackground {
+                x: start_x,
+                width: x - start_x,
+                radius,
+            };
+            let hover = module.hover_style();
+            for item in &mut items[first_item..] {
+                if item.background.is_some() || hover.background.is_some() || hover.lighten > 0 {
+                    item.rounded_background = Some(bounds);
+                }
+            }
+        }
     }
     x - start_x
 }
@@ -208,6 +248,13 @@ mod tests {
             is_foreign_toplevel: false,
             spacing_after: None,
             alpha: 1.0,
+            background: None,
+            underline: None,
+            padding: None,
+            radius: None,
+            hover: Default::default(),
+            hover_active: None,
+            workspace_active: false,
         }
     }
 
@@ -240,11 +287,13 @@ mod tests {
                 y: 0,
                 width: 20,
                 text_width: 20,
+                text_offset: 0,
                 scale_x: 1.0,
                 height: 10,
                 text: "x".to_string(),
                 foreground: None,
                 background: None,
+                rounded_background: None,
                 underline: None,
                 alpha: 1.0,
                 underline_size: 2,
@@ -387,6 +436,108 @@ mod tests {
         assert_eq!(layout.items[0].width, 21);
         assert_eq!(layout.items[0].text_width, 8);
         assert_eq!(layout.items[0].underline_inset, 3);
+    }
+
+    #[test]
+    fn styles_whole_module_without_padding_between_segments() {
+        let background = Color::parse("#123456ff").unwrap();
+        let underline = Color::parse("#abcdefFF").unwrap();
+        let override_color = Color::parse("#987654ff").unwrap();
+        let mut styled = module(4, "A");
+        styled.background = Some(background);
+        styled.underline = Some(underline);
+        styled.padding = Some(3);
+        styled.radius = Some(4.0);
+        let mut second = styled.segments[0].clone();
+        second.template = Template::parse("B").unwrap();
+        second.background = Some(override_color);
+        second.underline = Some(override_color);
+        styled.segments.push(second);
+        let mut hidden = styled.segments[0].clone();
+        hidden.template = Template::parse("").unwrap();
+        styled.segments.insert(0, hidden.clone());
+        styled.segments.push(hidden);
+
+        let layout = compute_layout(
+            &[],
+            &[],
+            &[styled],
+            LayoutMetrics {
+                width: 100,
+                height: 20,
+                margin: 5,
+                left_spacing: 0,
+                center_spacing: 0,
+                right_spacing: 0,
+            },
+            |text| text.len() as i32 * 10,
+        );
+
+        let [first, second] = layout.items.as_slice() else {
+            panic!("only two segments should be visible");
+        };
+        assert_eq!((first.x, first.width, first.text_offset), (69, 13, 3));
+        assert_eq!((second.x, second.width, second.text_offset), (82, 13, 0));
+        assert_eq!(first.background, Some(background));
+        assert_eq!(first.underline, Some(underline));
+        assert_eq!(second.background, Some(override_color));
+        assert_eq!(second.underline, Some(override_color));
+        let bounds = RoundedBackground {
+            x: 69,
+            width: 26,
+            radius: 4.0,
+        };
+        assert_eq!(first.rounded_background, Some(bounds));
+        assert_eq!(second.rounded_background, Some(bounds));
+        assert_eq!(layout.hit_test(69, 10), Some(4));
+        assert_eq!(layout.hit_test(94, 10), Some(4));
+        assert_eq!(layout.hit_test(95, 10), None);
+    }
+
+    #[test]
+    fn centers_fixed_width_and_padded_modules() {
+        let mut styled = module(4, "A");
+        styled.padding = Some(3);
+        styled.segments[0].width = Some(20);
+        let layout = compute_layout(
+            &[],
+            &[styled],
+            &[],
+            LayoutMetrics {
+                width: 100,
+                height: 20,
+                margin: 0,
+                left_spacing: 0,
+                center_spacing: 0,
+                right_spacing: 0,
+            },
+            |text| text.len() as i32 * 10,
+        );
+        let item = &layout.items[0];
+        assert_eq!((item.x, item.width, item.text_offset), (37, 26, 8));
+        assert!(item.rounded_background.is_none());
+    }
+
+    #[test]
+    fn empty_styled_module_does_not_take_padding_space() {
+        let mut styled = module(4, "");
+        styled.padding = Some(5);
+        let layout = compute_layout(
+            &[],
+            &[],
+            &[styled, module(5, "A")],
+            LayoutMetrics {
+                width: 100,
+                height: 20,
+                margin: 0,
+                left_spacing: 0,
+                center_spacing: 0,
+                right_spacing: 4,
+            },
+            |text| text.len() as i32 * 10,
+        );
+        assert_eq!(layout.items.len(), 1);
+        assert_eq!(layout.items[0].x, 90);
     }
 
     #[test]

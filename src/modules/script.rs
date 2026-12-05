@@ -61,6 +61,7 @@ pub fn run_continuous(
                                 underline: None,
                                 clear_background: false,
                                 clear_underline: false,
+                                workspace_active: false,
                             });
                         }
                     }
@@ -78,6 +79,7 @@ pub fn run_continuous(
                                     underline: None,
                                     clear_background: false,
                                     clear_underline: false,
+                                    workspace_active: false,
                                 });
                             }
                             transaction.clear();

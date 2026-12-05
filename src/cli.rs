@@ -6,6 +6,7 @@ use crate::error::{BarError, Result};
 pub struct Cli {
     pub config: Option<PathBuf>,
     pub validate: bool,
+    pub watch: bool,
     pub print_example_config: bool,
 }
 
@@ -26,6 +27,7 @@ impl Cli {
                     cli.config = Some(PathBuf::from(path));
                 }
                 "--validate" => cli.validate = true,
+                "--watch" => cli.watch = true,
                 "--print-example-config" => cli.print_example_config = true,
                 "-h" | "--help" => {
                     print_help();
@@ -44,7 +46,7 @@ impl Cli {
 
 fn print_help() {
     println!(
-        "rs-yambar {}\n\nUsage: rs-yambar [-c <path>] [--validate] [--print-example-config]\n\nOptions:\n  -c, --config <path>       Config path\n      --validate            Validate config and exit\n      --print-example-config Print an example config\n  -h, --help                Print help\n  -V, --version             Print version",
+        "rs-yambar {}\n\nUsage: rs-yambar [-c <path>] [--validate] [--watch] [--print-example-config]\n\nOptions:\n  -c, --config <path>       Config path\n      --validate            Validate config and exit\n      --watch               Watch config and restart bar after valid edits\n      --print-example-config Print an example config\n  -h, --help                Print help\n  -V, --version             Print version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -57,6 +59,12 @@ mod tests {
     fn parses_config_short_flag() {
         let cli = Cli::parse(["-c".to_string(), "config.toml".to_string()]).unwrap();
         assert_eq!(cli.config, Some(PathBuf::from("config.toml")));
+    }
+
+    #[test]
+    fn watch_is_opt_in() {
+        assert!(!Cli::parse([]).unwrap().watch);
+        assert!(Cli::parse(["--watch".to_string()]).unwrap().watch);
     }
 
     #[test]

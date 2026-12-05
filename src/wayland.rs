@@ -3,7 +3,8 @@ use std::{
     fs::OpenOptions,
     io::{self, Write},
     os::fd::AsRawFd,
-    process::Command,
+    os::unix::process::CommandExt,
+    process::{Child, Command},
     time::Instant,
 };
 
@@ -80,6 +81,15 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     layer.set_size(0, config.bar.height);
     layer.commit();
 
+    let has_hover_styles = config
+        .left
+        .iter()
+        .chain(&config.center)
+        .chain(&config.right)
+        .any(|module| {
+            let style = module.style();
+            !style.hover.is_empty() || style.hover_active.is_some_and(|hover| !hover.is_empty())
+        });
     let modules = ModuleGroups::start(&config.left, &config.center, &config.right);
     let foreign_toplevel_manager = globals
         .bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, ())
@@ -103,6 +113,10 @@ pub fn run(config: Config) -> anyhow::Result<()> {
         layer,
         pointer: None,
         pointer_pos: (0, 0),
+        pointer_inside: false,
+        has_hover_styles,
+        hovered_module: None,
+        pointer_children: Vec::new(),
         foreign_toplevel_manager,
         foreign_toplevels: HashMap::new(),
         active_toplevel: None,
@@ -126,6 +140,7 @@ pub fn run(config: Config) -> anyhow::Result<()> {
     while !app.exit {
         dispatch_wayland_events(&mut event_queue, &mut app, 0)
             .context("dispatch Wayland events")?;
+        reap_pointer_actions(&mut app.pointer_children);
         let mut dirty = false;
         while let Ok(update) = app.modules.receiver.try_recv() {
             app.modules.apply_update(update);
@@ -208,6 +223,10 @@ struct App {
     layer: LayerSurface,
     pointer: Option<wl_pointer::WlPointer>,
     pointer_pos: (i32, i32),
+    pointer_inside: bool,
+    has_hover_styles: bool,
+    hovered_module: Option<usize>,
+    pointer_children: Vec<Child>,
     foreign_toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
     foreign_toplevels: HashMap<ZwlrForeignToplevelHandleV1, ForeignToplevelInfo>,
     active_toplevel: Option<ZwlrForeignToplevelHandleV1>,
@@ -277,24 +296,41 @@ impl App {
             self.width as i32,
             &self.config.bar,
         );
-        self.renderer.draw(
+        let hover = if self.has_hover_styles && self.pointer_inside {
+            self.layout
+                .hit_test(self.pointer_pos.0, self.pointer_pos.1)
+                .and_then(|id| self.modules.hover_style(id).map(|style| (id, style)))
+        } else {
+            None
+        };
+        self.renderer.draw_with_hover(
             canvas,
             self.width,
             self.height,
             &self.config.bar,
             &self.layout,
+            hover,
         );
         self.layer
             .wl_surface()
             .damage(0, 0, self.width as i32, self.height as i32);
         match buffer.attach_to(self.layer.wl_surface()) {
-            Ok(()) => self.layer.commit(),
+            Ok(()) => {
+                self.layer.commit();
+                if self.pointer_inside {
+                    self.update_hover();
+                }
+            }
             Err(err) => debug_log(format_args!("buffer attach failed: {err}")),
         }
     }
 
-    fn run_pointer_action(&self, action: PointerAction) {
+    fn run_pointer_action(&mut self, action: PointerAction) {
         let id = self.layout.hit_test(self.pointer_pos.0, self.pointer_pos.1);
+        self.run_module_action(id, action);
+    }
+
+    fn run_module_action(&mut self, id: Option<usize>, action: PointerAction) {
         let command = id.and_then(|id| {
             self.modules
                 .left
@@ -324,18 +360,45 @@ impl App {
                     if std::env::var_os("RS_YAMBAR_DEBUG_CLICK").is_some() {
                         debug_log(format_args!("click module={module_id} command={command}"));
                     }
-                    if let Err(err) = Command::new("/bin/sh").arg("-c").arg(&command).spawn() {
-                        debug_log(format_args!(
-                            "failed to spawn click command '{command}': {err}"
-                        ));
+                    let supervised =
+                        std::env::var_os("RS_YAMBAR_WATCH_CHILD").is_some_and(|value| value == "1");
+                    match pointer_command(&command, supervised).spawn() {
+                        Ok(child) => self.pointer_children.push(child),
+                        Err(err) => debug_log(format_args!(
+                            "failed to spawn pointer command '{command}': {err}"
+                        )),
                     }
                 }
                 Err(err) => {
                     debug_log(format_args!(
-                        "failed to render click command for module {module_id}: {err}"
+                        "failed to render pointer command for module {module_id}: {err}"
                     ));
                 }
             }
+        }
+    }
+
+    fn update_hover(&mut self) {
+        let id = self.layout.hit_test(self.pointer_pos.0, self.pointer_pos.1);
+        self.set_hovered_module(id);
+    }
+
+    fn set_hovered_module(&mut self, id: Option<usize>) {
+        if self.has_hover_styles
+            && self.hovered_module != id
+            && (self
+                .hovered_module
+                .and_then(|id| self.modules.hover_style(id))
+                .is_some()
+                || id.and_then(|id| self.modules.hover_style(id)).is_some())
+        {
+            self.dirty = true;
+        }
+        for (module, action) in hover_transition(&mut self.hovered_module, id)
+            .into_iter()
+            .flatten()
+        {
+            self.run_module_action(Some(module), action);
         }
     }
 
@@ -371,11 +434,53 @@ impl App {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PointerAction {
     Left,
+    Hover,
+    Leave,
     WheelUp,
     WheelDown,
+}
+
+fn hover_transition(
+    current: &mut Option<usize>,
+    next: Option<usize>,
+) -> [Option<(usize, PointerAction)>; 2] {
+    if *current == next {
+        return [None, None];
+    }
+    let previous = std::mem::replace(current, next);
+    [
+        previous.map(|id| (id, PointerAction::Leave)),
+        next.map(|id| (id, PointerAction::Hover)),
+    ]
+}
+
+fn pointer_command(command: &str, supervised: bool) -> Command {
+    let mut child = Command::new("/bin/sh");
+    child.arg("-c").arg(command);
+    if supervised {
+        // The watch supervisor terminates the bar's process group on reload.
+        // Keep user-launched apps outside that group.
+        child.process_group(0);
+    }
+    child
+}
+
+fn reap_pointer_actions(children: &mut Vec<Child>) {
+    if children.is_empty() {
+        return;
+    }
+    children.retain_mut(|child| match child.try_wait() {
+        Ok(Some(_)) => false,
+        Ok(None) => true,
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => true,
+        Err(err) => {
+            debug_log(format_args!("failed to reap pointer command: {err}"));
+            false
+        }
+    });
 }
 
 fn action_template(
@@ -384,6 +489,8 @@ fn action_template(
 ) -> Option<&String> {
     match action {
         PointerAction::Left => actions.left.as_ref(),
+        PointerAction::Hover => actions.on_hover.as_ref(),
+        PointerAction::Leave => actions.on_leave.as_ref(),
         PointerAction::WheelUp => actions.wheel_up.as_ref(),
         PointerAction::WheelDown => actions.wheel_down.as_ref(),
     }
@@ -522,6 +629,8 @@ impl SeatHandler for App {
         debug_log(format_args!("seat capability removed {capability:?}"));
         if capability == Capability::Pointer {
             if let Some(pointer) = self.pointer.take() {
+                self.pointer_inside = false;
+                self.set_hovered_module(None);
                 pointer.release();
             }
         }
@@ -552,6 +661,13 @@ impl PointerHandler for App {
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     self.pointer_pos = (event.position.0 as i32, event.position.1 as i32);
+                    self.pointer_inside = true;
+                    self.update_hover();
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.pointer_pos = (event.position.0 as i32, event.position.1 as i32);
+                    self.pointer_inside = false;
+                    self.set_hovered_module(None);
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     self.pointer_pos = (event.position.0 as i32, event.position.1 as i32);
@@ -767,6 +883,89 @@ impl ProvidesRegistryState for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_transitions_leave_previous_module_before_entering_next() {
+        let mut current = None;
+        assert_eq!(
+            hover_transition(&mut current, Some(1)),
+            [None, Some((1, PointerAction::Hover))]
+        );
+        assert_eq!(current, Some(1));
+        assert_eq!(hover_transition(&mut current, Some(1)), [None, None]);
+        assert_eq!(
+            hover_transition(&mut current, Some(2)),
+            [
+                Some((1, PointerAction::Leave)),
+                Some((2, PointerAction::Hover))
+            ]
+        );
+        assert_eq!(current, Some(2));
+        assert_eq!(
+            hover_transition(&mut current, None),
+            [Some((2, PointerAction::Leave)), None]
+        );
+        assert_eq!(current, None);
+        assert_eq!(hover_transition(&mut current, None), [None, None]);
+        assert_eq!(
+            hover_transition(&mut current, Some(2)),
+            [None, Some((2, PointerAction::Hover))]
+        );
+    }
+
+    #[test]
+    fn selects_distinct_hover_and_leave_commands() {
+        let actions = crate::config::PointerActionsConfig {
+            on_hover: Some("show".into()),
+            on_leave: Some("hide".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            action_template(&actions, PointerAction::Hover).map(String::as_str),
+            Some("show")
+        );
+        assert_eq!(
+            action_template(&actions, PointerAction::Leave).map(String::as_str),
+            Some("hide")
+        );
+        assert!(action_template(&Default::default(), PointerAction::Leave).is_none());
+    }
+
+    #[test]
+    fn pointer_commands_leave_the_bar_process_group_only_when_supervised() {
+        let parent_group = unsafe { libc::getpgid(0) };
+        for supervised in [false, true] {
+            let mut child = pointer_command("read -r line", supervised)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = child.id() as libc::pid_t;
+            let group = unsafe { libc::getpgid(pid) };
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            assert_eq!(group, if supervised { pid } else { parent_group });
+        }
+    }
+
+    #[test]
+    fn reaps_completed_pointer_children_without_waiting_for_running_ones() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read -r line"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut children = vec![child];
+        reap_pointer_actions(&mut children);
+        assert_eq!(children.len(), 1);
+        drop(stdin);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !children.is_empty() && Instant::now() < deadline {
+            reap_pointer_actions(&mut children);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(children.is_empty());
+    }
 
     #[test]
     fn does_not_draw_before_initial_layer_configure() {

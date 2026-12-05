@@ -9,13 +9,16 @@ use std::{
 
 use crate::{
     config::{
-        Color, ModuleConfig, PointerActionsConfig, ScriptMode, ScriptProtocol, SegmentConfig,
+        Color, HoverStyle, ModuleConfig, PointerActionsConfig, ScriptMode, ScriptProtocol,
+        SegmentConfig,
     },
     template::Template,
 };
 
 use serde_json::Value;
 
+pub mod battery;
+pub mod mpris;
 pub mod procfs;
 pub mod script;
 
@@ -37,6 +40,7 @@ pub struct ModuleUpdate {
     pub underline: Option<Color>,
     pub clear_background: bool,
     pub clear_underline: bool,
+    pub workspace_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +52,23 @@ pub struct RenderModule {
     pub is_foreign_toplevel: bool,
     pub spacing_after: Option<i32>,
     pub alpha: f32,
+    pub background: Option<Color>,
+    pub underline: Option<Color>,
+    pub padding: Option<i32>,
+    pub radius: Option<f32>,
+    pub hover: HoverStyle,
+    pub hover_active: Option<HoverStyle>,
+    pub workspace_active: bool,
+}
+
+impl RenderModule {
+    pub fn hover_style(&self) -> HoverStyle {
+        if self.workspace_active {
+            self.hover_active.unwrap_or(self.hover)
+        } else {
+            self.hover
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +116,7 @@ impl ModuleRuntime {
             .find(|module| module.id == update.id)
         {
             module.tags = update.tags;
+            module.workspace_active = update.workspace_active;
             if let Some(foreground) = update.foreground {
                 if let Some(segment) = module.segments.first_mut() {
                     segment.foreground = Some(foreground);
@@ -143,6 +165,16 @@ impl ModuleRuntime {
 }
 
 impl ModuleGroups {
+    pub fn hover_style(&self, id: usize) -> Option<HoverStyle> {
+        self.left
+            .iter()
+            .chain(&self.center)
+            .chain(&self.right)
+            .find(|module| module.id == id)
+            .map(RenderModule::hover_style)
+            .filter(|style| !style.is_empty())
+    }
+
     pub fn start(left: &[ModuleConfig], center: &[ModuleConfig], right: &[ModuleConfig]) -> Self {
         let (sender, receiver) = mpsc::channel();
         let mut jobs = Vec::new();
@@ -169,6 +201,7 @@ impl ModuleGroups {
         {
             if module.id == update.id {
                 module.tags = update.tags;
+                module.workspace_active = update.workspace_active;
                 if let Some(foreground) = update.foreground {
                     if let Some(segment) = module.segments.first_mut() {
                         segment.foreground = Some(foreground);
@@ -239,20 +272,21 @@ fn build_section(
             ModuleConfig::MangoWorkspaces {
                 output,
                 tag_count,
-                labels,
                 on_click,
                 item_spacing,
                 item_width,
                 underline_size,
                 underline_inset,
+                style,
                 ..
             } => {
                 let base_id = next_id;
                 for index in 1..=*tag_count {
-                    let label = labels
-                        .get(index - 1)
-                        .cloned()
-                        .unwrap_or_else(|| index.to_string());
+                    let expand = |command: &str| {
+                        command
+                            .replace("{index}", &index.to_string())
+                            .replace("{output}", output)
+                    };
                     modules.push(RenderModule {
                         id: next_id,
                         segments: vec![RenderSegment {
@@ -261,52 +295,36 @@ fn build_section(
                             background: None,
                             underline: None,
                             max_chars: None,
-                            width: None,
+                            width: *item_width,
                             scale_x: None,
-                            underline_size: None,
-                            underline_inset: None,
+                            underline_size: *underline_size,
+                            underline_inset: *underline_inset,
                         }],
                         tags: TagMap::new(),
                         actions: PointerActionsConfig {
-                            left: Some(
-                                on_click
-                                    .replace("{index}", &index.to_string())
-                                    .replace("{output}", output),
-                            ),
+                            left: Some(expand(style.on_click.as_deref().unwrap_or(on_click))),
+                            on_hover: style.on_hover.as_deref().map(expand),
+                            on_leave: style.on_leave.as_deref().map(expand),
                             ..PointerActionsConfig::default()
                         },
                         is_foreign_toplevel: false,
                         spacing_after: *item_spacing,
                         alpha: 1.0,
+                        background: style.background,
+                        underline: style.underline,
+                        padding: style.padding,
+                        radius: style.radius,
+                        hover: style.hover,
+                        hover_active: style.hover_active,
+                        workspace_active: false,
                     });
                     next_id += 1;
-                    let _ = label;
-                }
-                if let Some(width) = item_width {
-                    for module in modules.iter_mut().skip(base_id).take(*tag_count) {
-                        if let Some(segment) = module.segments.first_mut() {
-                            segment.width = Some(*width);
-                        }
-                    }
-                }
-                if let Some(size) = underline_size {
-                    for module in modules.iter_mut().skip(base_id).take(*tag_count) {
-                        if let Some(segment) = module.segments.first_mut() {
-                            segment.underline_size = Some(*size);
-                        }
-                    }
-                }
-                if let Some(inset) = underline_inset {
-                    for module in modules.iter_mut().skip(base_id).take(*tag_count) {
-                        if let Some(segment) = module.segments.first_mut() {
-                            segment.underline_inset = Some(*inset);
-                        }
-                    }
                 }
                 jobs.push((base_id, config.clone()));
             }
             _ => {
                 let (format, actions, foreground, segments) = format_click_foreground(config);
+                let style = config.style();
                 modules.push(RenderModule {
                     id: next_id,
                     segments: render_segments(&format, foreground, &segments),
@@ -315,6 +333,13 @@ fn build_section(
                     is_foreign_toplevel: matches!(config, ModuleConfig::ForeignToplevel { .. }),
                     spacing_after: None,
                     alpha: 1.0,
+                    background: style.background,
+                    underline: style.underline,
+                    padding: style.padding,
+                    radius: style.radius,
+                    hover: style.hover,
+                    hover_active: style.hover_active,
+                    workspace_active: false,
                 });
                 jobs.push((next_id, config.clone()));
                 next_id += 1;
@@ -351,6 +376,30 @@ fn format_click_foreground(
             segments,
             ..
         }
+        | ModuleConfig::Battery {
+            format,
+            style,
+            segments,
+            ..
+        }
+        | ModuleConfig::Mpris {
+            format,
+            style,
+            segments,
+            ..
+        }
+        | ModuleConfig::ForeignToplevel {
+            format,
+            style,
+            segments,
+            ..
+        }
+        | ModuleConfig::Script {
+            format,
+            style,
+            segments,
+            ..
+        }
         | ModuleConfig::Network {
             format,
             style,
@@ -360,6 +409,8 @@ fn format_click_foreground(
             format.clone(),
             PointerActionsConfig {
                 left: style.on_click.clone(),
+                on_hover: style.on_hover.clone(),
+                on_leave: style.on_leave.clone(),
                 ..PointerActionsConfig::default()
             },
             style.foreground,
@@ -369,50 +420,38 @@ fn format_click_foreground(
             format,
             on_click,
             foreground,
+            style,
             ..
         } => (
             format.clone(),
             PointerActionsConfig {
-                left: Some(on_click.clone()),
+                left: style.on_click.clone().or_else(|| Some(on_click.clone())),
+                on_hover: style.on_hover.clone(),
+                on_leave: style.on_leave.clone(),
                 ..PointerActionsConfig::default()
             },
-            Some(*foreground),
+            style.foreground.or(Some(*foreground)),
             Vec::new(),
         ),
         ModuleConfig::Pipewire {
             format,
             actions,
-            segments,
-            ..
-        } => (format.clone(), actions.clone(), None, segments.clone()),
-        ModuleConfig::ForeignToplevel {
-            format,
             style,
             segments,
             ..
-        } => (
-            format.clone(),
-            PointerActionsConfig {
-                left: style.on_click.clone(),
-                ..PointerActionsConfig::default()
-            },
-            style.foreground,
-            segments.clone(),
-        ),
-        ModuleConfig::Script {
-            format,
-            style,
-            segments,
-            ..
-        } => (
-            format.clone(),
-            PointerActionsConfig {
-                left: style.on_click.clone(),
-                ..PointerActionsConfig::default()
-            },
-            style.foreground,
-            segments.clone(),
-        ),
+        } => {
+            let mut actions = actions.clone();
+            if style.on_click.is_some() {
+                actions.left = style.on_click.clone();
+            }
+            if style.on_hover.is_some() {
+                actions.on_hover = style.on_hover.clone();
+            }
+            if style.on_leave.is_some() {
+                actions.on_leave = style.on_leave.clone();
+            }
+            (format.clone(), actions, style.foreground, segments.clone())
+        }
         ModuleConfig::MangoWorkspaces { .. } => unreachable!("handled by build_section"),
     }
 }
@@ -504,6 +543,28 @@ fn spawn_modules(
                         interface,
                         previous,
                     },
+                ));
+            }
+            ModuleConfig::Battery {
+                device,
+                interval_ms,
+                ..
+            } => {
+                jobs.push(PollJob::new(
+                    id,
+                    Duration::from_millis(interval_ms),
+                    PollKind::Battery { device },
+                ));
+            }
+            ModuleConfig::Mpris {
+                player,
+                interval_ms,
+                ..
+            } => {
+                jobs.push(PollJob::new(
+                    id,
+                    Duration::from_millis(interval_ms),
+                    PollKind::Mpris { player },
                 ));
             }
             ModuleConfig::MangoWorkspaces {
@@ -615,6 +676,12 @@ enum PollKind {
         interface: String,
         previous: Option<procfs::NetworkSample>,
     },
+    Battery {
+        device: String,
+    },
+    Mpris {
+        player: String,
+    },
     Pulse {
         muted_text: String,
     },
@@ -670,6 +737,7 @@ fn poll_job(job: &mut PollJob) -> Vec<ModuleUpdate> {
             underline: None,
             clear_background: false,
             clear_underline: false,
+            workspace_active: false,
         }]
     };
 
@@ -724,6 +792,8 @@ fn poll_job(job: &mut PollJob) -> Vec<ModuleUpdate> {
             *previous = Some(current);
             single(job.id, tags)
         }
+        PollKind::Battery { device } => single(job.id, battery::read_tags(device)),
+        PollKind::Mpris { player } => single(job.id, mpris::read_tags(player)),
         PollKind::Pulse { muted_text } => {
             read_pulse_tags(muted_text).map_or_else(Vec::new, |tags| single(job.id, tags))
         }
@@ -919,6 +989,7 @@ fn mango_workspace_updates_from_states(
                 underline,
                 clear_background: true,
                 clear_underline: true,
+                workspace_active: state == WorkspaceState::Active,
             }
         })
         .collect()
@@ -1226,6 +1297,53 @@ mod tests {
     }
 
     #[test]
+    fn configured_style_and_pointer_actions_reach_runtime() {
+        let config = crate::config::Config::from_toml_str(
+            r##"[[right]]
+type = "clock"
+style = { padding = 4, radius = 3.0, background = "#112233ff", on_hover = "show", on_leave = "hide" }
+[[right]]
+type = "pipewire"
+style = { on_hover = "show-volume" }
+[[right]]
+type = "mango-workspaces"
+output = "DP-1"
+tag_count = 2
+item_width = 24
+underline_size = 3
+underline_inset = 2
+style = { padding = 2, radius = 4.0, on_hover = "show {index} {output}", on_leave = "hide {index}" }
+"##,
+        ).unwrap();
+        let mut jobs = Vec::new();
+        let (modules, next_id) = build_section(&config.right, 10, &mut jobs);
+        assert_eq!(next_id, 14);
+        assert_eq!(modules[0].padding, Some(4));
+        assert_eq!(modules[0].radius, Some(3.0));
+        assert_eq!(
+            modules[0].background,
+            Some(Color::parse("#112233ff").unwrap())
+        );
+        assert_eq!(modules[0].actions.on_hover.as_deref(), Some("show"));
+        assert_eq!(modules[0].actions.on_leave.as_deref(), Some("hide"));
+        assert_eq!(modules[1].actions.on_hover.as_deref(), Some("show-volume"));
+        assert!(modules[1].actions.left.is_some());
+        assert!(modules[1].actions.wheel_up.is_some());
+        for (i, module) in modules[2..].iter().enumerate() {
+            assert_eq!(module.padding, Some(2));
+            assert_eq!(module.radius, Some(4.0));
+            assert_eq!(module.segments[0].width, Some(24));
+            assert_eq!(module.segments[0].underline_size, Some(3));
+            assert_eq!(module.segments[0].underline_inset, Some(2));
+            assert_eq!(
+                module.actions.on_hover,
+                Some(format!("show {} DP-1", i + 1))
+            );
+            assert_eq!(module.actions.on_leave, Some(format!("hide {}", i + 1)));
+        }
+    }
+
+    #[test]
     fn grouped_modules_keep_unique_ids_across_sections() {
         let clock = ModuleConfig::Clock {
             format: "{time}".to_string(),
@@ -1344,6 +1462,58 @@ mod tests {
             tags.get("text"),
             Some(&TagValue::String("firefox".to_string()))
         );
+    }
+
+    #[test]
+    fn active_workspace_hover_tracks_workspace_updates() {
+        let config = crate::config::Config::from_toml_str(
+            r##"
+[[left]]
+type = "mango-workspaces"
+tag_count = 2
+show_empty = true
+style = { hover = { background = "#504945ff" }, hover_active = { background = "#fe8019ff" } }
+"##,
+        )
+        .unwrap();
+        let mut jobs = Vec::new();
+        let (left, _) = build_section(&config.left, 0, &mut jobs);
+        let (_, receiver) = mpsc::channel();
+        let mut groups = ModuleGroups {
+            left,
+            center: Vec::new(),
+            right: Vec::new(),
+            receiver,
+        };
+        let normal = Color::parse("#504945ff").unwrap();
+        let active = Color::parse("#fe8019ff").unwrap();
+        let style = WorkspaceStyle {
+            active_foreground: normal,
+            active_background: None,
+            occupied_foreground: normal,
+            occupied_underline: None,
+            empty_foreground: normal,
+            show_empty: true,
+        };
+        for (states, expected) in [
+            (
+                [WorkspaceState::Active, WorkspaceState::Empty],
+                [active, normal],
+            ),
+            (
+                [WorkspaceState::Occupied, WorkspaceState::Active],
+                [normal, active],
+            ),
+        ] {
+            for update in mango_workspace_updates_from_states(0, &states, 2, &[], style) {
+                groups.apply_update(update);
+            }
+            for (id, color) in expected.into_iter().enumerate() {
+                assert_eq!(groups.hover_style(id).unwrap().background, Some(color));
+            }
+        }
+        groups.left[1].hover_active = None;
+        assert_eq!(groups.hover_style(1).unwrap().background, Some(normal));
     }
 
     #[test]

@@ -1,0 +1,47 @@
+# CRT terminal aesthetic. No custom scripts or special fonts required.
+[bar]
+height = 27
+position = "top"
+layer = "top"
+background = "#0b150eff"
+foreground = "#8eea9aff"
+font = ["DejaVu Sans Mono:pixelsize=13"]
+spacing = 12
+margin = 12
+
+[[left]]
+type = "mango-workspaces"
+output = "DP-1"
+tag_count = 9
+show_empty = true
+labels = ["[1]", "[2]", "[3]", "[4]", "[5]", "[6]", "[7]", "[8]", "[9]"]
+active_foreground = "#0b150eff"
+active_background = "#8eea9aff"
+occupied_foreground = "#a6ffb0ff"
+occupied_underline = "#8eea9aff"
+empty_foreground = "#487753ff"
+item_spacing = 4
+on_click = "mmsg dispatch view,{index}"
+
+[[center]]
+type = "clock"
+format = "[ {date} | {time} ]"
+date_format = "%Y-%m-%d"
+time_format = "%H:%M:%S"
+
+[[right]]
+type = "cpu"
+format = "CPU:{usage:.0}%"
+interval_ms = 2000
+style = { underline = "#487753ff" }
+
+[[right]]
+type = "memory"
+format = "MEM:{used_mb:.0}M"
+interval_ms = 5000
+style = { underline = "#487753ff" }
+
+[[right]]
+type = "network"
+format = "RX:{rx_rate}/s TX:{tx_rate}/s"
+interval_ms = 2000

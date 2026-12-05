@@ -1,0 +1,66 @@
+# Pastel workspace chips and padded multi-segment modules.
+# Set output to your Mango monitor if necessary.
+[bar]
+height = 34
+position = "top"
+layer = "top"
+background = "#171925ff"
+foreground = "#cdd6f4ff"
+font = ["DejaVu Sans:pixelsize=13", "Symbols Nerd Font:pixelsize=13"]
+spacing = 7
+margin = 10
+
+[[left]]
+type = "mango-workspaces"
+output = "DP-1"
+tag_count = 9
+show_empty = true
+item_width = 16
+item_spacing = 4
+labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+active_foreground = "#1e1e2eff"
+active_background = "#b4befeff"
+occupied_foreground = "#cdd6f4ff"
+empty_foreground = "#9399b2ff"
+on_click = "mmsg dispatch view,{index}"
+style = { background = "#303447ff", padding = 6, radius = 8 }
+
+[[center]]
+type = "foreign-toplevel"
+format = "{text}"
+[[center.segments]]
+format = "{text}"
+max-chars = 38
+foreground = "#bac2deff"
+
+[[right]]
+type = "cpu"
+interval_ms = 2000
+style = { background = "#303447ff", padding = 9, radius = 9 }
+[[right.segments]]
+format = "CPU "
+foreground = "#a6e3a1ff"
+[[right.segments]]
+format = "{usage:.0}%"
+
+[[right]]
+type = "memory"
+interval_ms = 3000
+style = { background = "#303447ff", padding = 9, radius = 9 }
+[[right.segments]]
+format = "RAM "
+foreground = "#89b4faff"
+[[right.segments]]
+format = "{used_percent:.0}%"
+
+[[right]]
+type = "pipewire"
+format = "VOL {text}"
+style = { background = "#45415bff", foreground = "#f5c2e7ff", padding = 9, radius = 9 }
+
+[[right]]
+type = "clock"
+format = "{date}  {time}"
+date_format = "%d.%m"
+time_format = "%H:%M"
+style = { background = "#b4befeff", foreground = "#1e1e2eff", padding = 10, radius = 9 }

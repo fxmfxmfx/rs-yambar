@@ -1,0 +1,59 @@
+# Manual regression test: run with --watch and tail the event log.
+# Pointer actions are harmless: append a line to the session-local log.
+# Battery/MPRIS have no text when their source is unavailable.
+[bar]
+height = 38
+position = "top"
+layer = "top"
+background = "#151820ff"
+foreground = "#e6e9f2ff"
+font = ["DejaVu Sans:pixelsize=13"]
+spacing = 8
+margin = 10
+
+[[left]]
+type = "clock"
+format = "A / hover me"
+style = { background = "#34465eff", padding = 12, radius = 9, on_hover = "echo hover:A >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"", on_leave = "echo leave:A >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"", on_click = "echo click:A >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"" }
+
+[[left]]
+type = "clock"
+format = "B / two segments"
+style = { background = "#51405fff", padding = 12, radius = 12, underline = "#f0a9eaff", on_hover = "echo hover:B >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"", on_leave = "echo leave:B >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"" }
+[[left.segments]]
+format = "B / "
+foreground = "#f0a9eaff"
+[[left.segments]]
+format = "two segments"
+background = "#3e3454ff"
+
+[[center]]
+type = "clock"
+format = "{time}"
+time_format = "%H:%M:%S"
+style = { padding = 16, radius = 19, background = "#c1dba9ff", foreground = "#1b291dff" }
+
+[[right]]
+type = "battery"
+format = "{text}"
+interval_ms = 30000
+style = { background = "#36534aff", padding = 8, radius = 8 }
+
+[[right]]
+type = "mpris"
+interval_ms = 2000
+style = { background = "#444064ff", padding = 8, radius = 8 }
+[[right.segments]]
+format = "{text}"
+max-chars = 32
+
+[[right]]
+type = "pipewire"
+format = "VOL {text}"
+style = { background = "#34465eff", padding = 10, radius = 8, on_hover = "echo hover:volume >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"", on_leave = "echo leave:volume >> \"$XDG_RUNTIME_DIR/rs-yambar-feature-test.log\"" }
+
+[[right]]
+type = "cpu"
+format = "CPU {usage:.0}%"
+interval_ms = 2000
+style = { background = "#5c4535ff", padding = 8, radius = 5, underline = "#f2bd8aff" }

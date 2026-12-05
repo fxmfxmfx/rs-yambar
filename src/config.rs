@@ -109,6 +109,30 @@ pub enum ModuleConfig {
         #[serde(default)]
         segments: Vec<SegmentConfig>,
     },
+    Battery {
+        #[serde(default = "default_auto")]
+        device: String,
+        #[serde(default = "default_battery_interval_ms")]
+        interval_ms: u64,
+        #[serde(default = "default_text_format")]
+        format: String,
+        #[serde(default)]
+        style: StyleConfig,
+        #[serde(default)]
+        segments: Vec<SegmentConfig>,
+    },
+    Mpris {
+        #[serde(default = "default_auto")]
+        player: String,
+        #[serde(default = "default_mpris_interval_ms")]
+        interval_ms: u64,
+        #[serde(default = "default_text_format")]
+        format: String,
+        #[serde(default)]
+        style: StyleConfig,
+        #[serde(default)]
+        segments: Vec<SegmentConfig>,
+    },
     MangoWorkspaces {
         #[serde(default = "default_mango_output")]
         output: String,
@@ -140,6 +164,8 @@ pub enum ModuleConfig {
         show_empty: bool,
         #[serde(default = "default_view_tag_command")]
         on_click: String,
+        #[serde(default)]
+        style: StyleConfig,
     },
     Pulse {
         #[serde(default = "default_interval_ms")]
@@ -152,6 +178,8 @@ pub enum ModuleConfig {
         on_click: String,
         #[serde(default = "default_dim_color")]
         foreground: Color,
+        #[serde(default)]
+        style: StyleConfig,
     },
     Pipewire {
         #[serde(default = "default_interval_ms")]
@@ -162,6 +190,8 @@ pub enum ModuleConfig {
         muted_text: String,
         #[serde(default = "default_pipewire_actions")]
         actions: PointerActionsConfig,
+        #[serde(default)]
+        style: StyleConfig,
         #[serde(default)]
         segments: Vec<SegmentConfig>,
     },
@@ -221,6 +251,26 @@ pub struct StyleConfig {
     pub radius: Option<f32>,
     pub underline: Option<Color>,
     pub on_click: Option<String>,
+    pub on_hover: Option<String>,
+    pub on_leave: Option<String>,
+    pub hover: HoverStyle,
+    pub hover_active: Option<HoverStyle>,
+}
+
+/// Visual overrides only: hovering never changes module geometry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HoverStyle {
+    pub foreground: Option<Color>,
+    pub background: Option<Color>,
+    pub underline: Option<Color>,
+    pub lighten: u8,
+}
+
+impl HoverStyle {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -229,6 +279,8 @@ pub struct PointerActionsConfig {
     pub left: Option<String>,
     pub wheel_up: Option<String>,
     pub wheel_down: Option<String>,
+    pub on_hover: Option<String>,
+    pub on_leave: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -284,6 +336,24 @@ impl Default for BarConfig {
     }
 }
 
+impl ModuleConfig {
+    pub fn style(&self) -> &StyleConfig {
+        match self {
+            Self::Clock { style, .. }
+            | Self::Cpu { style, .. }
+            | Self::Memory { style, .. }
+            | Self::Network { style, .. }
+            | Self::Battery { style, .. }
+            | Self::Mpris { style, .. }
+            | Self::Pulse { style, .. }
+            | Self::Pipewire { style, .. }
+            | Self::ForeignToplevel { style, .. }
+            | Self::Script { style, .. }
+            | Self::MangoWorkspaces { style, .. } => style,
+        }
+    }
+}
+
 impl Config {
     pub fn from_path(path: &Path) -> Result<Self> {
         let source = fs::read_to_string(path)
@@ -305,6 +375,37 @@ impl Config {
             ));
         }
         for module in self.left.iter().chain(&self.center).chain(&self.right) {
+            let style = module.style();
+            if style.hover.lighten > 100
+                || style.hover_active.is_some_and(|hover| hover.lighten > 100)
+            {
+                return Err(BarError::Config(
+                    "hover.lighten must be between 0 and 100".into(),
+                ));
+            }
+            if style.hover_active.is_some()
+                && !matches!(module, ModuleConfig::MangoWorkspaces { .. })
+            {
+                return Err(BarError::Config(
+                    "style.hover_active is only supported by mango-workspaces".into(),
+                ));
+            }
+            if style
+                .padding
+                .is_some_and(|padding| !(0..=16_384).contains(&padding))
+            {
+                return Err(BarError::Config(
+                    "style.padding must be between 0 and 16384".into(),
+                ));
+            }
+            if style
+                .radius
+                .is_some_and(|radius| !radius.is_finite() || radius < 0.0)
+            {
+                return Err(BarError::Config(
+                    "style.radius must be finite and non-negative".into(),
+                ));
+            }
             match module {
                 ModuleConfig::Script { command, .. } if command.is_empty() => {
                     return Err(BarError::Config(
@@ -314,6 +415,8 @@ impl Config {
                 ModuleConfig::Cpu { interval_ms, .. }
                 | ModuleConfig::Memory { interval_ms, .. }
                 | ModuleConfig::Network { interval_ms, .. }
+                | ModuleConfig::Battery { interval_ms, .. }
+                | ModuleConfig::Mpris { interval_ms, .. }
                 | ModuleConfig::MangoWorkspaces { interval_ms, .. }
                 | ModuleConfig::Pulse { interval_ms, .. }
                 | ModuleConfig::Pipewire { interval_ms, .. }
@@ -357,6 +460,21 @@ impl Color {
             b: byte(4..6)?,
             a: byte(6..8)?,
         })
+    }
+
+    /// Mix toward white by a percentage, preserving alpha.
+    pub fn lighten(self, percent: u8) -> Self {
+        let percent = u16::from(percent.min(100));
+        let channel = |value: u8| {
+            let value = u16::from(value);
+            (value + ((255 - value) * percent + 50) / 100) as u8
+        };
+        Self {
+            r: channel(self.r),
+            g: channel(self.g),
+            b: channel(self.b),
+            ..self
+        }
     }
 
     pub fn to_argb_u32(self) -> u32 {
@@ -463,6 +581,12 @@ fn default_date_format() -> String {
 fn default_interval_ms() -> u64 {
     1000
 }
+fn default_battery_interval_ms() -> u64 {
+    30_000
+}
+fn default_mpris_interval_ms() -> u64 {
+    2_000
+}
 fn default_script_interval_ms() -> u64 {
     5000
 }
@@ -531,6 +655,8 @@ fn default_pipewire_actions() -> PointerActionsConfig {
         left: Some("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".to_string()),
         wheel_up: Some("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+".to_string()),
         wheel_down: Some("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-".to_string()),
+        on_hover: None,
+        on_leave: None,
     }
 }
 
@@ -562,6 +688,22 @@ command = []
     fn rejects_unknown_top_level_field() {
         let err = Config::from_toml_str("unexpected = true\n").unwrap_err();
         assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn relative_hover_lightens_rgb_and_preserves_alpha() {
+        let base = Color::parse("#28282880").unwrap();
+        assert_eq!(base.lighten(12), Color::parse("#42424280").unwrap());
+        assert_eq!(
+            Color::parse("#fabd2fff").unwrap().lighten(18),
+            Color::parse("#fbc954ff").unwrap()
+        );
+        assert_eq!(base.lighten(0), base);
+        assert_eq!(base.lighten(100), Color::parse("#ffffff80").unwrap());
+        assert!(Config::from_toml_str(
+            "[[right]]\ntype = \"clock\"\nstyle = { hover = { lighten = 101 } }\n"
+        )
+        .is_err());
     }
 
     #[test]
@@ -619,6 +761,43 @@ scale-x = 0.88
             panic!("expected foreign-toplevel module");
         };
         assert_eq!(segments[0].scale_x, Some(0.88));
+    }
+
+    #[test]
+    fn parses_new_modules_with_conservative_defaults() {
+        let config = Config::from_toml_str(
+            r#"[[right]]
+type = "battery"
+[[right]]
+type = "mpris"
+"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(&config.right[0], ModuleConfig::Battery { device, interval_ms: 30_000, .. } if device == "auto")
+        );
+        assert!(
+            matches!(&config.right[1], ModuleConfig::Mpris { player, interval_ms: 2_000, .. } if player == "auto")
+        );
+        for kind in ["battery", "mpris"] {
+            assert!(Config::from_toml_str(&format!(
+                "[[right]]\ntype = \"{kind}\"\ninterval_ms = 0\n"
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_style_geometry() {
+        for value in [
+            "padding = -1",
+            "padding = 16385",
+            "radius = -1.0",
+            "radius = nan",
+        ] {
+            let source = format!("[[right]]\ntype = \"clock\"\n[right.style]\n{value}\n");
+            assert!(Config::from_toml_str(&source).is_err(), "{value}");
+        }
     }
 
     #[test]

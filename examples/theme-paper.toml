@@ -1,0 +1,45 @@
+# Light editorial layout: flat typography, muted accent colors.
+[bar]
+height = 30
+position = "top"
+layer = "top"
+background = "#eee9dfff"
+foreground = "#343b42ff"
+font = ["Liberation Sans:pixelsize=14"]
+spacing = 14
+margin = 16
+
+[[left]]
+type = "clock"
+format = "{date}"
+date_format = "%A, %d %B"
+style = { foreground = "#45534aff" }
+
+[[center]]
+type = "clock"
+format = "{time}"
+time_format = "%H:%M"
+style = { background = "#d8e2d4ff", foreground = "#253a2dff", padding = 14, radius = 6 }
+
+[[right]]
+type = "cpu"
+interval_ms = 2000
+[[right.segments]]
+format = "CPU  "
+foreground = "#9b5449ff"
+[[right.segments]]
+format = "{usage:.0}%"
+
+[[right]]
+type = "memory"
+interval_ms = 5000
+[[right.segments]]
+format = "RAM  "
+foreground = "#536f9aff"
+[[right.segments]]
+format = "{used_percent:.0}%"
+
+[[right]]
+type = "pipewire"
+format = "Sound {text}"
+style = { background = "#dfd5c6ff", padding = 10, radius = 6 }

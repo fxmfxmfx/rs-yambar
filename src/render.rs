@@ -13,8 +13,8 @@ use pango::{
 use unicode_script::Script;
 
 use crate::{
-    config::{BarConfig, Color},
-    layout::{compute_layout, BarLayout, LayoutMetrics},
+    config::{BarConfig, Color, HoverStyle},
+    layout::{compute_layout, BarLayout, ItemLayout, LayoutMetrics},
     modules::RenderModule,
 };
 
@@ -73,40 +73,72 @@ impl Renderer {
         config: &BarConfig,
         layout: &BarLayout,
     ) {
+        self.draw_with_hover(pixels, width, height, config, layout, None);
+    }
+
+    pub(crate) fn draw_with_hover(
+        &mut self,
+        pixels: &mut [u8],
+        width: u32,
+        height: u32,
+        config: &BarConfig,
+        layout: &BarLayout,
+        hover: Option<(usize, HoverStyle)>,
+    ) {
         fill(pixels, config.background);
         for item in &layout.items {
-            if let Some(background) = item.background {
-                fill_rect(
+            let style = hover
+                .filter(|(id, _)| *id == item.module_id)
+                .map(|(_, style)| style);
+            let background = match style {
+                Some(style) if style.lighten > 0 => Some(
+                    style
+                        .background
+                        .or(item.background)
+                        .unwrap_or(config.background)
+                        .lighten(style.lighten),
+                ),
+                _ => style.and_then(|s| s.background).or(item.background),
+            };
+            if let Some(background) = background {
+                fill_item_rect(
                     pixels,
-                    width,
-                    height,
-                    item.x,
-                    item.y,
-                    item.width,
-                    item.height,
+                    (width, height),
+                    item,
+                    (item.x, item.y, item.width, item.height),
                     background,
                 );
             }
             self.backend.draw_text(
                 pixels,
                 (width, height),
-                (item.x, item.y, item.width, item.height, item.scale_x),
+                (
+                    item.x + item.text_offset,
+                    item.y,
+                    item.text_width,
+                    item.height,
+                    item.scale_x,
+                ),
                 &item.text,
                 item.text_width,
-                item.foreground
+                style
+                    .and_then(|s| s.foreground)
+                    .or(item.foreground)
                     .unwrap_or(config.foreground)
                     .with_alpha_factor(item.alpha),
             );
-            if let Some(underline) = item.underline {
+            if let Some(underline) = style.and_then(|s| s.underline).or(item.underline) {
                 let underline_inset = item.underline_inset.max(0).min(item.width / 2);
-                fill_rect(
+                fill_item_rect(
                     pixels,
-                    width,
-                    height,
-                    item.x + underline_inset,
-                    item.y + item.height.saturating_sub(2),
-                    item.width - underline_inset * 2,
-                    item.underline_size,
+                    (width, height),
+                    item,
+                    (
+                        item.x + underline_inset,
+                        item.y + item.height.saturating_sub(2),
+                        item.width - underline_inset * 2,
+                        item.underline_size,
+                    ),
                     underline,
                 );
             }
@@ -442,6 +474,49 @@ fn fill(pixels: &mut [u8], color: Color) {
     }
 }
 
+// Clip each segment to the same module-wide rounded shape, so adjacent
+// backgrounds meet without adding rounded corners between them.
+fn fill_item_rect(
+    pixels: &mut [u8],
+    (width, height): (u32, u32),
+    item: &ItemLayout,
+    (x, y, rect_width, rect_height): (i32, i32, i32, i32),
+    color: Color,
+) {
+    let Some(bounds) = item.rounded_background else {
+        fill_rect(pixels, width, height, x, y, rect_width, rect_height, color);
+        return;
+    };
+    let radius = bounds
+        .radius
+        .min(bounds.width as f32 / 2.0)
+        .min(item.height as f32 / 2.0);
+    if radius <= 0.0 {
+        return;
+    }
+
+    let top = y.max(item.y).max(0);
+    let bottom = (y + rect_height)
+        .min(item.y + item.height)
+        .min(height as i32);
+    for py in top..bottom {
+        let edge_distance = (py - item.y).min(item.y + item.height - 1 - py) as f32 + 0.5;
+        let inset = if edge_distance < radius {
+            let dy = radius - edge_distance;
+            (radius - (radius * radius - dy * dy).sqrt() - 0.5)
+                .ceil()
+                .max(0.0) as i32
+        } else {
+            0
+        };
+        let left = x.max(bounds.x + inset);
+        let right = (x + rect_width).min(bounds.x + bounds.width - inset);
+        if left < right {
+            fill_rect(pixels, width, height, left, py, right - left, 1, color);
+        }
+    }
+}
+
 fn fill_rect(
     pixels: &mut [u8],
     width: u32,
@@ -557,6 +632,171 @@ mod tests {
             leak_family_name("MxPlus IBM VGA 8x16"),
             "MxPlus IBM VGA 8x16"
         );
+    }
+
+    #[test]
+    fn rounded_module_background_and_underline_keep_outer_corners_clear() {
+        use crate::layout::RoundedBackground;
+
+        let base = Color::parse("#000000ff").unwrap();
+        let background = Color::parse("#112233ff").unwrap();
+        let override_color = Color::parse("#445566ff").unwrap();
+        let underline = Color::parse("#aabbccff").unwrap();
+        let config = BarConfig {
+            background: base,
+            ..BarConfig::default()
+        };
+        let mut renderer = Renderer::new(&config);
+        let mut pixels = vec![0u8; 12 * 8 * 4];
+        let first = ItemLayout {
+            module_id: 0,
+            x: 2,
+            y: 0,
+            width: 4,
+            text_width: 0,
+            text_offset: 0,
+            scale_x: 1.0,
+            height: 8,
+            text: String::new(),
+            foreground: None,
+            background: Some(background),
+            rounded_background: Some(RoundedBackground {
+                x: 2,
+                width: 8,
+                radius: 10.0,
+            }),
+            underline: Some(underline),
+            alpha: 1.0,
+            underline_size: 2,
+            underline_inset: 0,
+        };
+        let second = ItemLayout {
+            x: 6,
+            background: Some(override_color),
+            ..first.clone()
+        };
+        let layout = BarLayout {
+            items: vec![first, second],
+        };
+        renderer.draw(&mut pixels, 12, 8, &config, &layout);
+
+        let pixel = |x: usize, y: usize| {
+            let start = (y * 12 + x) * 4;
+            u32::from_le_bytes(pixels[start..start + 4].try_into().unwrap())
+        };
+        // Oversized radii clamp to half the module width/height.
+        assert_eq!(pixel(2, 0), base.to_argb_u32());
+        assert_eq!(pixel(9, 0), base.to_argb_u32());
+        assert_eq!(pixel(2, 7), base.to_argb_u32());
+        assert_eq!(pixel(9, 7), base.to_argb_u32());
+        assert_eq!(pixel(5, 0), background.to_argb_u32());
+        assert_eq!(pixel(6, 0), override_color.to_argb_u32());
+        assert_eq!(pixel(2, 4), background.to_argb_u32());
+        assert_eq!(pixel(9, 4), override_color.to_argb_u32());
+        assert_eq!(pixel(5, 7), underline.to_argb_u32());
+        assert_eq!(pixel(6, 7), underline.to_argb_u32());
+    }
+
+    #[test]
+    fn hover_overrides_all_segments_of_only_the_selected_module() {
+        let base = Color::parse("#282828ff").unwrap();
+        let hover_bg = Color::parse("#504945ff").unwrap();
+        let hover_line = Color::parse("#fabd2fff").unwrap();
+        let config = BarConfig {
+            background: base,
+            ..BarConfig::default()
+        };
+        let first = ItemLayout {
+            module_id: 1,
+            x: 0,
+            y: 0,
+            width: 4,
+            text_width: 0,
+            text_offset: 0,
+            scale_x: 1.0,
+            height: 8,
+            text: String::new(),
+            foreground: None,
+            background: None,
+            rounded_background: None,
+            underline: None,
+            alpha: 1.0,
+            underline_size: 2,
+            underline_inset: 0,
+        };
+        let layout = BarLayout {
+            items: vec![
+                first.clone(),
+                ItemLayout {
+                    x: 4,
+                    ..first.clone()
+                },
+                ItemLayout {
+                    x: 8,
+                    module_id: 2,
+                    ..first
+                },
+            ],
+        };
+        let mut renderer = Renderer::new(&config);
+        let mut pixels = vec![0; 12 * 8 * 4];
+        let pixel = |p: &[u8], x: usize, y: usize| {
+            let start = (y * 12 + x) * 4;
+            u32::from_le_bytes(p[start..start + 4].try_into().unwrap())
+        };
+        renderer.draw_with_hover(
+            &mut pixels,
+            12,
+            8,
+            &config,
+            &layout,
+            Some((
+                1,
+                HoverStyle {
+                    background: Some(hover_bg),
+                    underline: Some(hover_line),
+                    ..HoverStyle::default()
+                },
+            )),
+        );
+        for x in [1, 5] {
+            assert_eq!(pixel(&pixels, x, 3), hover_bg.to_argb_u32());
+            assert_eq!(pixel(&pixels, x, 7), hover_line.to_argb_u32());
+        }
+        assert_eq!(pixel(&pixels, 9, 3), base.to_argb_u32());
+        renderer.draw(&mut pixels, 12, 8, &config, &layout);
+        assert!(pixels
+            .chunks_exact(4)
+            .all(|p| p == base.to_argb_u32().to_le_bytes()));
+
+        // The same hover setting follows a changed bar palette; an explicit
+        // workspace background takes precedence over the bar's background.
+        let mut layout = layout;
+        layout.items[0].background = Some(hover_line);
+        for background in [base, Color::parse("#1e1e2eff").unwrap()] {
+            let config = BarConfig {
+                background,
+                ..config.clone()
+            };
+            renderer.draw_with_hover(
+                &mut pixels,
+                12,
+                8,
+                &config,
+                &layout,
+                Some((
+                    1,
+                    HoverStyle {
+                        lighten: 12,
+                        ..HoverStyle::default()
+                    },
+                )),
+            );
+            assert_eq!(pixel(&pixels, 1, 3), hover_line.lighten(12).to_argb_u32());
+            assert_eq!(pixel(&pixels, 5, 3), background.lighten(12).to_argb_u32());
+            assert_eq!(pixel(&pixels, 9, 3), background.to_argb_u32());
+            assert_eq!(pixel(&pixels, 5, 7), background.lighten(12).to_argb_u32());
+        }
     }
 
     #[test]

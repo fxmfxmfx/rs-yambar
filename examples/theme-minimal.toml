@@ -1,0 +1,31 @@
+# Compact monochrome bar; only native clock/CPU/memory modules.
+[bar]
+height = 23
+position = "top"
+layer = "top"
+background = "#181818ff"
+foreground = "#d8d8d8ff"
+font = ["DejaVu Sans Mono:pixelsize=12"]
+spacing = 16
+margin = 12
+
+[[left]]
+type = "clock"
+format = "{date}"
+date_format = "%a %d %b"
+style = { foreground = "#999999ff" }
+
+[[center]]
+type = "clock"
+format = "{time}"
+time_format = "%H:%M"
+
+[[right]]
+type = "cpu"
+format = "cpu {usage:.0}%"
+interval_ms = 2000
+
+[[right]]
+type = "memory"
+format = "ram {used_percent:.0}%"
+interval_ms = 5000
